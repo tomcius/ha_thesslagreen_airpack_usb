@@ -243,6 +243,17 @@ Register 0x20C6 carries E196, E197, E198 and E199 behind a single bit, so a rais
 Rejestr 0x20C6 obsługuje E196, E197, E198 i E199 jednym bitem, dlatego podniesiona flaga jest raportowana ze wszystkimi kodami-kandydatami, a nie jednym zgadywanym — flaga 0x20C6 nigdy nie jest podawana jako „E196".
 
 
+#### Alarm diagnostics / Diagnostyka alarmów
+
+The global S/E flags can be raised by a code that has no individual entity (the alarm map is sparse and differs between firmware versions). The integration therefore scans the whole alarm block `0x2002–0x20FF` register by register — at start-up, whenever a global flag changes, and on demand:
+
+- `sensor.*_aktywne_kody_alarmow` — codes found by the last scan (e.g. `S17, E249` or `Brak`), with descriptions, raw values, scan time and the result of the last acknowledgement in the attributes.
+- `button.*_skanuj_rejestry_alarmow` — read-only rescan.
+- `button.*_potwierdz_wymiane_filtrow_skasuj_alarmy` — acknowledges every alarm register a fresh scan finds active (e.g. S17/E252 after replacing the filters). Inactive registers are never written; each write is verified by reading the register back (writes 0, then 1 — AirPack Home 3.11 clears only on 1). If the cause persists the unit raises the alarm again.
+- `sensor.*_procedura_specjalna` (register 0x000D), `sensor.*_automatyczna_kontrola_filtrow` (weekly presostat check, 0x1094/0x1095 or 0x1150/0x1151), filter wear 0x1182/0x1183 (AFC units).
+
+Flagi zbiorcze S/E mogą być podniesione przez kod, który nie ma własnej encji. Integracja skanuje więc cały blok alarmów `0x2002–0x20FF` rejestr po rejestrze: po starcie, przy każdej zmianie flagi zbiorczej i na żądanie (przycisk **Skanuj rejestry alarmów**). Wynik pokazuje sensor **Aktywne kody alarmów**. Przycisk **Potwierdź wymianę filtrów / skasuj alarmy** kasuje aktywne rejestry alarmów (np. S17/E252 po wymianie filtrów), nigdy nie zapisuje nieaktywnych i weryfikuje każdy zapis odczytem.
+
 ## License / Licencja
 MIT
 

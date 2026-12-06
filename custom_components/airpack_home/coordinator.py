@@ -2,7 +2,10 @@
 from __future__ import annotations
 
 import logging
+import threading
+import time
 from datetime import timedelta
+from typing import Any
 
 from datetime import datetime
 
@@ -10,12 +13,19 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.event import async_track_time_change
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
+from homeassistant.util import dt as dt_util
 
 from .const import (
     ADDRESS_ALIASES,
     ALARM_REGISTERS,
+    ALARM_SCAN_MAX_SLOW_READS,
+    ALARM_SCAN_RANGES,
+    ALARM_SCAN_SLOW_READ_S,
     DEFAULT_SCAN_INTERVAL,
+    DIAGNOSTIC_REGISTERS,
     DOMAIN,
+    alarm_code_for,
+    alarm_label_for,
 )
 from .modbus_client import AirPackModbusClient
 
@@ -29,6 +39,14 @@ class AirPackCoordinator(DataUpdateCoordinator):
         self._has_gwc = entry.options.get("has_gwc", entry.data.get("has_gwc", False))
         # Last raw value of each shared alarm register, to log a bitfield only once.
         self._last_shared_raw: dict[int, int] = {}
+        # Serialises bus access: a full alarm scan or an acknowledgement must not
+        # interleave its requests with a regular poll on the same RS485 line.
+        self._io_lock = threading.Lock()
+        # Last full alarm scan / acknowledgement, shown by the diagnostic sensor.
+        self.alarm_scan: dict[str, Any] | None = None
+        self.alarm_ack: dict[str, Any] | None = None
+        self._last_alarm_flags: tuple | None = None
+        self._scan_running = False
         self._client = AirPackModbusClient(
             port=entry.data["port"],
             slave=entry.data.get("slave", 10),
@@ -75,9 +93,93 @@ class AirPackCoordinator(DataUpdateCoordinator):
             data = await self.hass.async_add_executor_job(self._fetch_all)
         except Exception as exc:
             raise UpdateFailed(f"AirPack communication error: {exc}") from exc
+
+        # Re-scan the whole alarm block whenever a global E/S flag changes (and
+        # once after start-up), so the diagnostic sensor names the real code
+        # even when it is not one of the individually polled registers.
+        flags = (data.get("any_warning"), data.get("any_error"))
+        if None not in flags and flags != self._last_alarm_flags:
+            self._last_alarm_flags = flags
+            self.hass.async_create_task(self.async_scan_alarms())
         return data
 
+    # ── alarm diagnostics ───────────────────────────────────────────────────
+
+    async def async_scan_alarms(self) -> dict[str, Any] | None:
+        """Read every S/E/F alarm register and publish the result."""
+        if self._scan_running:
+            return self.alarm_scan
+        self._scan_running = True
+        try:
+            self.alarm_scan = await self.hass.async_add_executor_job(self._scan_alarms)
+        finally:
+            self._scan_running = False
+        self.async_update_listeners()
+        return self.alarm_scan
+
+    def _scan_alarms(self) -> dict[str, Any]:
+        started = time.monotonic()
+        with self._io_lock:
+            raw = self._client.scan_alarm_registers(
+                ALARM_SCAN_RANGES, ALARM_SCAN_MAX_SLOW_READS, ALARM_SCAN_SLOW_READ_S
+            )
+        active = [
+            {
+                "code": alarm_code_for(address),
+                "label": alarm_label_for(address),
+                "address": f"0x{address:04X}",
+                "value": value,
+            }
+            for address, value in sorted(raw["active"].items())
+        ]
+        result = {
+            "time": dt_util.now().isoformat(timespec="seconds"),
+            "active": active,
+            "registers_read": raw["read"],
+            "registers_missing": len(raw["missing"]),
+            "aborted": raw["aborted"],
+            "duration_s": round(time.monotonic() - started, 1),
+        }
+        if active or raw["aborted"]:
+            _LOGGER.warning(
+                "AirPack alarm scan: %s%s",
+                ", ".join(a["label"] for a in active) or "no active alarm register",
+                " (scan aborted: unit stopped answering)" if raw["aborted"] else "",
+            )
+        return result
+
+    async def async_acknowledge_alarms(self) -> dict[str, Any]:
+        """Acknowledge every alarm flag that a fresh scan finds active."""
+        self.alarm_ack = await self.hass.async_add_executor_job(self._acknowledge_alarms)
+        await self.async_scan_alarms()
+        await self.async_request_refresh()
+        return self.alarm_ack
+
+    def _acknowledge_alarms(self) -> dict[str, Any]:
+        with self._io_lock:
+            raw = self._client.scan_alarm_registers(
+                ALARM_SCAN_RANGES, ALARM_SCAN_MAX_SLOW_READS, ALARM_SCAN_SLOW_READ_S
+            )
+            results = {}
+            for address in sorted(raw["active"]):
+                outcome = self._client.acknowledge_alarm(address)
+                results[alarm_code_for(address)] = outcome
+                _LOGGER.warning(
+                    "AirPack: acknowledge %s -> %s %s",
+                    alarm_label_for(address), outcome["result"], outcome.get("attempts", ""),
+                )
+            flags = self._client.get_alarm_flags()
+        return {
+            "time": dt_util.now().isoformat(timespec="seconds"),
+            "results": results or "no active alarm register found",
+            "flags_after": flags,
+        }
+
     def _fetch_all(self) -> dict:
+        with self._io_lock:
+            return self._fetch_all_unlocked()
+
+    def _fetch_all_unlocked(self) -> dict:
         data: dict = {}
 
         # 0. System / Model
@@ -281,6 +383,13 @@ class AirPackCoordinator(DataUpdateCoordinator):
         if dt:
             data["device_datetime"] = dt["datetime_str"]
             data["device_time_raw"] = dt
+
+        # 21. Diagnostic registers (filter-check schedule, special procedure,
+        # filter wear). Registers a given unit does not have read as None.
+        for key, addr in DIAGNOSTIC_REGISTERS.items():
+            regs = self._client.read_holding_registers(addr, 1)
+            if regs:
+                data[key] = regs[0]
 
         # P.POZ is active-low: input=1 means NO alarm (circuit closed), 0 means alarm
         if "disc_ppoz" in data:

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from homeassistant.components.button import ButtonEntity
+from homeassistant.const import EntityCategory
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
@@ -15,7 +16,11 @@ async def async_setup_entry(
     hass: HomeAssistant, entry: ConfigEntry, async_add_entities: AddEntitiesCallback
 ) -> None:
     coordinator: AirPackCoordinator = hass.data[DOMAIN][entry.entry_id]
-    async_add_entities([AirPackSyncTimeButton(coordinator, entry)])
+    async_add_entities([
+        AirPackSyncTimeButton(coordinator, entry),
+        AirPackScanAlarmsButton(coordinator, entry),
+        AirPackAcknowledgeAlarmsButton(coordinator, entry),
+    ])
 
 
 class AirPackSyncTimeButton(CoordinatorEntity, ButtonEntity):
@@ -37,3 +42,40 @@ class AirPackSyncTimeButton(CoordinatorEntity, ButtonEntity):
     async def async_press(self) -> None:
         await self.hass.async_add_executor_job(self.coordinator.client.set_datetime_now)
         await self.coordinator.async_request_refresh()
+
+
+class AirPackScanAlarmsButton(CoordinatorEntity, ButtonEntity):
+    """Read the whole S/E/F alarm block (read-only) and refresh the diagnostics."""
+
+    _attr_name = "Skanuj rejestry alarmów"
+    _attr_icon = "mdi:magnify-scan"
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+
+    def __init__(self, coordinator: AirPackCoordinator, entry: ConfigEntry) -> None:
+        super().__init__(coordinator)
+        self._attr_unique_id = f"{entry.entry_id}_scan_alarms"
+        self._attr_device_info = {"identifiers": {(DOMAIN, entry.entry_id)}}
+
+    async def async_press(self) -> None:
+        await self.coordinator.async_scan_alarms()
+
+
+class AirPackAcknowledgeAlarmsButton(CoordinatorEntity, ButtonEntity):
+    """Acknowledge active alarm flags, e.g. after the filters were replaced.
+
+    Writes only to alarm registers a fresh scan finds active and verifies each
+    one by reading it back. The unit raises the alarm again if its cause is
+    still present, so this cannot hide a real fault for long.
+    """
+
+    _attr_name = "Potwierdź wymianę filtrów / skasuj alarmy"
+    _attr_icon = "mdi:alarm-check"
+    _attr_entity_category = EntityCategory.CONFIG
+
+    def __init__(self, coordinator: AirPackCoordinator, entry: ConfigEntry) -> None:
+        super().__init__(coordinator)
+        self._attr_unique_id = f"{entry.entry_id}_acknowledge_alarms"
+        self._attr_device_info = {"identifiers": {(DOMAIN, entry.entry_id)}}
+
+    async def async_press(self) -> None:
+        await self.coordinator.async_acknowledge_alarms()

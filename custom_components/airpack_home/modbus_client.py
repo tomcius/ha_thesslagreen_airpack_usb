@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import time
 from typing import Any
 
 import serial.tools.list_ports
@@ -578,6 +579,69 @@ class AirPackModbusClient:
 
     def reset_alarm(self, address: int) -> bool:
         return self.write_register(address, 0)
+
+    def scan_alarm_registers(
+        self,
+        ranges: tuple[tuple[int, int], ...],
+        max_slow_reads: int = 3,
+        slow_read_s: float = 1.0,
+    ) -> dict[str, Any]:
+        """Read every alarm register in ``ranges`` one at a time.
+
+        The S/E alarm map is sparse: addresses with no alarm answer with a Modbus
+        exception, which reads as ``None`` and is reported under ``missing``.
+        Only non-zero values are reported under ``active`` (address -> raw value),
+        so an undocumented code is still caught. A read that takes longer than
+        ``slow_read_s`` is counted as "no answer"; after ``max_slow_reads`` of
+        them the scan stops (``aborted``) instead of blocking the bus for minutes.
+        """
+        active: dict[int, int] = {}
+        missing: list[int] = []
+        read = 0
+        slow = 0
+        aborted = False
+        for first, last in ranges:
+            for address in range(first, last + 1):
+                started = time.monotonic()
+                regs = self.read_holding_registers(address, 1)
+                read += 1
+                if time.monotonic() - started > slow_read_s:
+                    slow += 1
+                    if slow >= max_slow_reads:
+                        aborted = True
+                        break
+                if not regs:
+                    missing.append(address)
+                elif regs[0]:
+                    active[address] = regs[0]
+            if aborted:
+                break
+        return {"active": active, "missing": missing, "read": read, "aborted": aborted}
+
+    def acknowledge_alarm(self, address: int) -> dict[str, Any]:
+        """Acknowledge one ACTIVE alarm flag and verify it by reading it back.
+
+        The vendor table documents the flags as R/W with 0 = no alarm, so 0 is
+        written first. AirPack Home 3.11 is known to clear only after writing 1
+        (hardware-verified in blakinio/thesslagreen), so 1 is tried next. An
+        inactive or unreadable flag is never written. If the cause persists
+        (e.g. a dirty filter), the unit raises the alarm again by itself.
+        """
+        if address in (0x2000, 0x2001):
+            raise ValueError("global alarm flags 0x2000/0x2001 are read-only")
+        before = self.read_holding_registers(address, 1)
+        if not before:
+            return {"result": "read_failed", "before": None}
+        if not before[0]:
+            return {"result": "inactive", "before": 0}
+        attempts: list[dict[str, Any]] = []
+        for value in (0, 1):
+            written = self.write_register(address, value)
+            after = self.read_holding_registers(address, 1)
+            attempts.append({"written": value, "write_ok": written, "after": after[0] if after else None})
+            if after == [0]:
+                return {"result": "cleared", "before": before[0], "attempts": attempts}
+        return {"result": "still_active", "before": before[0], "attempts": attempts}
 
     # ── filter ───────────────────────────────────────────────────────────────
 

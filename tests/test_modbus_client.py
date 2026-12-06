@@ -120,6 +120,80 @@ class TestAirPackModbusClient(unittest.TestCase):
         result = client.get_all_alarms(alarms)
         self.assertEqual(result, {"S2": True})
 
+    def test_alarm_scan_reports_active_and_missing(self):
+        client = self.make_client()
+        regs = {0x2002: 0, 0x2011: 0, 0x201C: 1, 0x20F9: 1}
+        calls = []
+
+        def read(address, count=1):
+            calls.append((address, count))
+            return [regs[address]] if address in regs else None
+
+        client.read_holding_registers = read
+        result = client.scan_alarm_registers(((0x2002, 0x2020), (0x20F9, 0x20FA)))
+
+        # every address is read on its own (sparse map, no block reads)
+        self.assertTrue(all(count == 1 for _, count in calls))
+        self.assertEqual(result["read"], (0x2020 - 0x2002 + 1) + 2)
+        self.assertEqual(result["active"], {0x201C: 1, 0x20F9: 1})
+        self.assertIn(0x2003, result["missing"])
+        self.assertIn(0x20FA, result["missing"])
+        self.assertFalse(result["aborted"])
+
+    def test_alarm_scan_aborts_when_unit_stops_answering(self):
+        client = self.make_client()
+        from unittest import mock
+        clock = iter(range(0, 1000, 2))  # every read "takes" 2 s
+        client.read_holding_registers = lambda address, count=1: None
+        with mock.patch.object(module.time, "monotonic", lambda: next(clock)):
+            result = client.scan_alarm_registers(((0x2002, 0x2062),), max_slow_reads=3, slow_read_s=1.0)
+        self.assertTrue(result["aborted"])
+        self.assertEqual(result["read"], 3)
+
+    def _flag_client(self, initial, clears_on):
+        client = self.make_client()
+        state = {"v": initial}
+        writes = []
+
+        def write(address, value):
+            writes.append((address, value))
+            if value == clears_on:
+                state["v"] = 0
+            return True
+
+        client.read_holding_registers = lambda address, count=1: [state["v"]]
+        client.write_register = write
+        return client, writes
+
+    def test_acknowledge_never_writes_inactive_flag(self):
+        client, writes = self._flag_client(initial=0, clears_on=0)
+        self.assertEqual(client.acknowledge_alarm(0x2011)["result"], "inactive")
+        self.assertEqual(writes, [])
+
+    def test_acknowledge_clears_with_zero(self):
+        client, writes = self._flag_client(initial=1, clears_on=0)
+        result = client.acknowledge_alarm(0x2011)
+        self.assertEqual(result["result"], "cleared")
+        self.assertEqual(writes, [(0x2011, 0)])
+
+    def test_acknowledge_falls_back_to_one(self):
+        """AirPack Home 3.11 clears an active flag only after writing 1."""
+        client, writes = self._flag_client(initial=1, clears_on=1)
+        result = client.acknowledge_alarm(0x2011)
+        self.assertEqual(result["result"], "cleared")
+        self.assertEqual(writes, [(0x2011, 0), (0x2011, 1)])
+
+    def test_acknowledge_reports_persisting_alarm(self):
+        client, writes = self._flag_client(initial=1, clears_on=None)
+        self.assertEqual(client.acknowledge_alarm(0x2011)["result"], "still_active")
+        self.assertEqual(len(writes), 2)
+
+    def test_acknowledge_refuses_global_flags(self):
+        client, writes = self._flag_client(initial=1, clears_on=0)
+        with self.assertRaises(ValueError):
+            client.acknowledge_alarm(0x2001)
+        self.assertEqual(writes, [])
+
     def test_schedule_settings_read_and_encode(self):
         client = self.make_client()
 

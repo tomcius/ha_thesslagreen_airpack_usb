@@ -7,7 +7,7 @@ from homeassistant.components.sensor import (
     SensorStateClass,
 )
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.const import UnitOfTemperature
+from homeassistant.const import EntityCategory, UnitOfTemperature
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
@@ -17,6 +17,7 @@ from .const import (
     BYPASS_MODE_MAP,
     BYPASS_USER_MODE_MAP,
     COMFORT_STATUS_MAP,
+    CONFIGURATION_MODE_MAP,
     DOMAIN,
     FILTER_TYPE_MAP,
     GWC_MODE_MAP,
@@ -25,7 +26,9 @@ from .const import (
     MODE_MAP,
     SEASON_MAP,
     SPECIAL_MODE_MAP,
+    WEEKDAY_MAP,
 )
+from .schedule_helpers import decode_hhmm
 from .coordinator import AirPackCoordinator
 
 
@@ -76,6 +79,12 @@ async def async_setup_entry(
         # Firmware
         AirPackTextSensor(coordinator, entry, "firmware_version",    "Wersja oprogramowania"),
         AirPackTextSensor(coordinator, entry, "device_datetime",      "Czas urządzenia"),
+        # Alarm / filter diagnostics
+        AirPackAlarmDiagnosticSensor(coordinator, entry),
+        AirPackMappedSensor(coordinator, entry, "configuration_mode", "Procedura specjalna", CONFIGURATION_MODE_MAP),
+        AirPackFilterCheckSensor(coordinator, entry),
+        AirPackFlowSensor(coordinator, entry, "filter_wear_supply",  "Zużycie filtra nawiewnego", "%"),
+        AirPackFlowSensor(coordinator, entry, "filter_wear_exhaust", "Zużycie filtra wywiewnego", "%"),
     ]
 
     if coordinator.has_gwc:
@@ -163,3 +172,76 @@ class AirPackTextSensor(AirPackBaseEntity, SensorEntity):
         if self.coordinator.data is None:
             return None
         return self.coordinator.data.get(self._key)
+
+
+# ── Alarm diagnostics ─────────────────────────────────────────────────────────
+
+class AirPackAlarmDiagnosticSensor(AirPackBaseEntity, SensorEntity):
+    """Codes found by the last full alarm scan ("S28, E249" / "Brak")."""
+
+    _attr_icon = "mdi:alert-circle-check-outline"
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+
+    def __init__(self, coordinator, entry) -> None:
+        super().__init__(coordinator, entry, "alarm_diagnostics", "Aktywne kody alarmów")
+
+    @property
+    def native_value(self):
+        scan = self.coordinator.alarm_scan
+        if scan is None:
+            return None
+        codes = ", ".join(a["code"] for a in scan["active"]) or "Brak"
+        return codes[:255]
+
+    @property
+    def extra_state_attributes(self) -> dict:
+        scan = self.coordinator.alarm_scan or {}
+        data = self.coordinator.data or {}
+        return {
+            "active_alarms": [a["label"] for a in scan.get("active", [])],
+            "raw": {a["address"]: a["value"] for a in scan.get("active", [])},
+            "last_scan": scan.get("time"),
+            "registers_read": scan.get("registers_read"),
+            "registers_missing": scan.get("registers_missing"),
+            "scan_aborted": scan.get("aborted"),
+            "scan_duration_s": scan.get("duration_s"),
+            "stop_ahu_code": data.get("stop_ahu_code"),
+            "any_error_flag": data.get("any_error"),
+            "any_warning_flag": data.get("any_warning"),
+            "last_acknowledge": self.coordinator.alarm_ack,
+        }
+
+
+class AirPackFilterCheckSensor(AirPackBaseEntity, SensorEntity):
+    """Weekly automatic filter check (presostat test): "Sobota 00:00"."""
+
+    _attr_icon = "mdi:calendar-clock"
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+
+    def __init__(self, coordinator, entry) -> None:
+        super().__init__(coordinator, entry, "pres_check", "Automatyczna kontrola filtrów")
+
+    def _pair(self, suffix: str):
+        data = self.coordinator.data or {}
+        day = data.get(f"pres_check_day{suffix}")
+        raw_time = data.get(f"pres_check_time{suffix}")
+        if day not in WEEKDAY_MAP or raw_time is None:
+            return None
+        hhmm = decode_hhmm(raw_time)
+        if hhmm is None:
+            return None
+        return f"{WEEKDAY_MAP[day]} {hhmm[0]:02d}:{hhmm[1]:02d}"
+
+    @property
+    def native_value(self):
+        return self._pair("") or self._pair("_2")
+
+    @property
+    def extra_state_attributes(self) -> dict:
+        data = self.coordinator.data or {}
+        return {
+            "primary_0x1094": self._pair(""),
+            "alternative_0x1150": self._pair("_2"),
+            "raw": {k: data.get(k) for k in (
+                "pres_check_day", "pres_check_time", "pres_check_day_2", "pres_check_time_2")},
+        }

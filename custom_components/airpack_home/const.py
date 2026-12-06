@@ -258,3 +258,112 @@ SPECIAL_MODE_MAP = {
 FILTER_TYPE_MAP = {1: "Presostat", 2: "Filtry płaskie", 3: "Filtry CleanPad", 4: "Filtry CleanPad Pure"}
 ANTIFREEZE_STAGE_MAP = {0: "OFF", 1: "FPX1", 2: "FPX2"}
 LANGUAGE_MAP = {0: "PL", 1: "EN", 2: "RU", 3: "UK", 4: "SK"}
+
+# ─── Alarm diagnostics (full register scan + acknowledgement) ───────────────
+# Alarm code N lives at holding register 0x2000 + N (S2 = 0x2002, E252 = 0x20FC).
+# 0x2000 / 0x2001 are the read-only global E / S flags and are never written.
+# The scan reads every address one by one, because the map is sparse and a
+# block read across a hole fails as a whole (Modbus exception 0x04).
+ALARM_SCAN_RANGES: tuple[tuple[int, int], ...] = (
+    (0x2002, 0x2062),  # S-type (blocking)
+    (0x2063, 0x20FF),  # E-type (warnings) and F-type (filters, AFC units)
+)
+ALARM_SCAN_MAX_SLOW_READS = 3     # abort the scan after this many non-answers
+ALARM_SCAN_SLOW_READ_S = 1.0      # a read taking longer than this = no answer
+
+# Descriptions per address, from the vendor Modbus tables (AirPack Home and
+# AirPack4 share the alarm block). Codes missing here are shown by number only.
+ALARM_CATALOG: dict[int, tuple[str, str]] = {
+    0x2002: ("S2", "Błąd komunikacji I2C"),
+    0x2006: ("S6", "Zabezpieczenie termiczne nagrzewnicy FPX zadziałało maksymalną ilość razy"),
+    0x2007: ("S7", "Brak możliwości kalibracji - zbyt niska temperatura zewnętrzna"),
+    0x2008: ("S8", "Konieczność wprowadzenia klucza produktu"),
+    0x2009: ("S9", "Centrala zatrzymana z panelu AirS"),
+    0x200A: ("S10", "Zadziałał czujnik PPOŻ"),
+    0x200D: ("S13", "Centrala zatrzymana z panelu Air+/AirL+/Air++/AirMobile"),
+    0x200E: ("S14", "Zabezpieczenie przeciwzamrożeniowe nagrzewnicy wodnej - max ilość razy"),
+    0x200F: ("S15", "Zabezpieczenie przeciwzamrożeniowe nagrzewnicy wodnej bez rezultatu"),
+    0x2010: ("S16", "Zabezpieczenie termiczne nagrzewnicy elektrycznej (FPX aktywny)"),
+    0x2011: ("S17", "Nie wymieniono filtrów w centrali (presostat)"),
+    0x2013: ("S19", "Nie wymieniono filtrów w centrali (bez presostatu)"),
+    0x2014: ("S20", "Nie wymieniono filtra kanałowego"),
+    0x2016: ("S22", "Nie zadziałało zabezpieczenie przeciwzamrożeniowe wymiennika (FPX)"),
+    0x2017: ("S23", "Uszkodzony czujnik TZ2 (wlot wymiennika, FPX)"),
+    0x2018: ("S24", "Uszkodzony czujnik TN2 (za nagrzewnicą wodną)"),
+    0x2019: ("S25", "Uszkodzony czujnik temperatury zewnętrznej"),
+    0x201A: ("S26", "Uszkodzone czujniki temperatury zewnętrznej i GWC (TZ1, TZ3)"),
+    0x201C: ("S28", "Awaria układu sterowania nagrzewnicy wtórnej - odłącz AirPack od zasilania"),
+    0x201D: ("S29", "Zbyt wysoka temperatura przed rekuperatorem"),
+    0x201E: ("S30", "Nie działa wentylator nawiewny"),
+    0x201F: ("S31", "Nie działa wentylator wywiewny"),
+    0x2020: ("S32", "Brak komunikacji z modułem TG-02"),
+    0x2063: ("E99", "Konieczność wprowadzenia klucza produktu"),
+    0x2064: ("E100", "Brak odczytu czujnika TZ1 (czerpnia)"),
+    0x2065: ("E101", "Brak odczytu czujnika TN1 (nawiew)"),
+    0x2066: ("E102", "Brak odczytu czujnika TP (wywiew)"),
+    0x2067: ("E103", "Brak odczytu czujnika TZ2 (FPX)"),
+    0x2068: ("E104", "Brak odczytu czujnika TO (otoczenie)"),
+    0x2069: ("E105", "Brak odczytu czujnika TN2"),
+    0x206A: ("E106", "Brak odczytu czujnika TZ3 (GWC)"),
+    0x206C: ("E108", "Brak odczytu czujnika TW (za wymiennikiem)"),
+    0x208A: ("E138", "Awaria czujnika CF wentylatora nawiewnego"),
+    0x208B: ("E139", "Awaria czujnika CF wentylatora wywiewnego"),
+    0x208C: ("E140", "Awaria czujnika CF filtra nawiewnego"),
+    0x208D: ("E141", "Awaria czujnika CF filtra wywiewnego"),
+    0x208E: ("F142", "Brak filtra nawiewnego"),
+    0x208F: ("F143", "Brak filtra wywiewnego"),
+    0x2090: ("E144", "Błąd utrzymania przepływu - wentylator nawiewny"),
+    0x2091: ("E145", "Błąd utrzymania przepływu - wentylator wywiewny"),
+    0x2092: ("F146", "Konieczna wymiana filtra nawiewnego"),
+    0x2093: ("F147", "Konieczna wymiana filtra wywiewnego"),
+    0x2094: ("E148", "Zużycie filtra nawiewnego powyżej wartości granicznej"),
+    0x2095: ("E149", "Zużycie filtra wywiewnego powyżej wartości granicznej"),
+    0x2096: ("E150", "Konieczna wymiana filtra nawiewnego"),
+    0x2097: ("E151", "Konieczna wymiana filtra wywiewnego"),
+    0x2098: ("E152", "Temperatura wywiewu wyższa od maksymalnej"),
+    0x209C: ("E156", "Upłynął maksymalny czas użytkowania filtra nawiewnego"),
+    0x209D: ("E157", "Upłynął maksymalny czas użytkowania filtra wywiewnego"),
+    0x20C6: ("E196-E199", "Flagi E196-E199 (regulacja instalacji / moduły CF)"),
+    0x20C7: ("E197", "Regulacja instalacji przerwana"),
+    0x20C8: ("E200", "Zabezpieczenie termiczne nagrzewnicy elektrycznej w centrali"),
+    0x20C9: ("E201", "Zabezpieczenie termiczne nagrzewnicy elektrycznej w kanale"),
+    0x20CA: ("E202", "Awaria układu sterowania nagrzewnicy wtórnej"),
+    0x20CB: ("E203", "Awaria układu sterowania nagrzewnicy wtórnej"),
+    0x20F9: ("E249", "Brak komunikacji z modułem Expansion"),
+    0x20FA: ("E250", "Konieczność wymiany filtrów (bez presostatu)"),
+    0x20FB: ("E251", "Konieczność wymiany filtra kanałowego"),
+    0x20FC: ("E252", "Konieczność wymiany filtrów (presostat)"),
+}
+
+
+def alarm_code_for(address: int) -> str:
+    """Return the alarm code shown on the panel for a register address."""
+    if address in ALARM_CATALOG:
+        return ALARM_CATALOG[address][0]
+    return f"{'S' if address < 0x2063 else 'E'}{address - 0x2000}"
+
+
+def alarm_label_for(address: int) -> str:
+    """Return "CODE: description" (or just the code when undocumented)."""
+    code = alarm_code_for(address)
+    entry = ALARM_CATALOG.get(address)
+    return f"{code}: {entry[1]}" if entry else f"{code}: (brak opisu w dokumentacji)"
+
+
+# Diagnostic registers polled alongside the alarms (03 holding, read-only use).
+# Missing registers simply read as None (the unit answers with an exception).
+DIAGNOSTIC_REGISTERS = {
+    "configuration_mode":   0x000D,  # special procedure (0 normal, 47/65 filter checks)
+    "pres_check_day":       0x1094,  # weekly automatic filter check: weekday
+    "pres_check_time":      0x1095,  # weekly automatic filter check: [GGMM] BCD
+    "pres_check_day_2":     0x1150,  # alternative location (newer firmware)
+    "pres_check_time_2":    0x1151,
+    "filter_wear_supply":   0x1182,  # supply filter wear (AFC units)
+    "filter_wear_exhaust":  0x1183,  # exhaust filter wear (AFC units)
+}
+CONFIGURATION_MODE_MAP = {
+    0: "Normalna praca",
+    47: "Kontrola filtra kanałowego (presostat)",
+    65: "Kontrola filtrów (AFC) + filtr kanałowy",
+}
+WEEKDAY_MAP = {0: "Poniedziałek", 1: "Wtorek", 2: "Środa", 3: "Czwartek", 4: "Piątek", 5: "Sobota", 6: "Niedziela"}
