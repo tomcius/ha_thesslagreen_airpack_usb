@@ -655,6 +655,37 @@ class AirPackModbusClient:
             "after": after[0] if after else None,
         }
 
+    def confirm_filter_replacement(
+        self, address: int, commands: tuple[int, ...], settle_s: float = 1.0
+    ) -> dict[str, Any]:
+        """Send per-side "filter replaced" commands and keep the register value.
+
+        Reads the register first, writes each command (reading back after each),
+        and if the register does not end up at its original value, writes the
+        original value back so the filter-system setting is never changed.
+        """
+        before = self.read_holding_registers(address, 1)
+        if not before:
+            return {"result": "read_failed"}
+        steps: list[dict[str, Any]] = []
+        for command in commands:
+            ok = self.write_register(address, command)
+            time.sleep(settle_s)
+            after = self.read_holding_registers(address, 1)
+            steps.append({"written": command, "write_ok": ok, "after": after[0] if after else None})
+        final = self.read_holding_registers(address, 1)
+        restored = None
+        if final != before:
+            restored = self.write_register(address, before[0])
+            final = self.read_holding_registers(address, 1)
+        return {
+            "result": "ok" if final == before else "register_changed",
+            "before": before[0],
+            "steps": steps,
+            "restored": restored,
+            "final": final[0] if final else None,
+        }
+
     # ── filter ───────────────────────────────────────────────────────────────
 
     def get_filter_type(self) -> int | None:

@@ -21,6 +21,7 @@ async def async_setup_entry(
         AirPackScanAlarmsButton(coordinator, entry),
         AirPackAcknowledgeAlarmsButton(coordinator, entry),
         AirPackAfcCheckButton(coordinator, entry),
+        AirPackConfirmFilterReplacementButton(coordinator, entry),
     ])
 
 
@@ -102,3 +103,25 @@ class AirPackAfcCheckButton(CoordinatorEntity, ButtonEntity):
 
     async def async_press(self) -> None:
         await self.coordinator.async_start_afc_check()
+
+
+class AirPackConfirmFilterReplacementButton(CoordinatorEntity, ButtonEntity):
+    """Confirm that both filters were replaced (AirPack4 firmware 4.x units).
+
+    Sends the vendor per-side commands to the filter register (17 = supply,
+    33 = exhaust) and makes sure the filter-system value stored in the same
+    register is unchanged afterwards (restores it if needed). Only runs while
+    F146/F147 is active.
+    """
+
+    _attr_name = "Potwierdź wymianę filtrów nawiew+wywiew (AirPack4)"
+    _attr_icon = "mdi:air-filter"
+    _attr_entity_category = EntityCategory.CONFIG
+
+    def __init__(self, coordinator: AirPackCoordinator, entry: ConfigEntry) -> None:
+        super().__init__(coordinator)
+        self._attr_unique_id = f"{entry.entry_id}_confirm_filter_replacement"
+        self._attr_device_info = {"identifiers": {(DOMAIN, entry.entry_id)}}
+
+    async def async_press(self) -> None:
+        await self.coordinator.async_confirm_filter_replacement()

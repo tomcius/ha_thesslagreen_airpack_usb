@@ -210,6 +210,7 @@ class AirPackAlarmDiagnosticSensor(AirPackBaseEntity, SensorEntity):
             "any_warning_flag": data.get("any_warning"),
             "last_acknowledge": self.coordinator.alarm_ack,
             "last_afc_check": self.coordinator.afc_check,
+            "last_filter_confirm": self.coordinator.filter_confirm,
         }
 
 

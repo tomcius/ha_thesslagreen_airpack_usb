@@ -374,3 +374,11 @@ WEEKDAY_MAP = {0: "Poniedziałek", 1: "Wtorek", 2: "Środa", 3: "Czwartek", 4: "
 CONFIGURATION_MODE_ADDR = 0x000D
 CONFIGURATION_MODE_AFC_CHECK = 65
 AFC_MIN_FIRMWARE = (4, 75)
+
+# AirPack4 (firmware 4.x) filter replacement confirmation, written to the
+# filter register 0x1FFF: 17 = supply filter replaced, 33 = exhaust replaced.
+# The same register holds the filter system (1..4) and must keep its value.
+FILTER_REGISTER_ADDR = 0x1FFF
+FILTER_REPLACED_SUPPLY = 17
+FILTER_REPLACED_EXHAUST = 33
+FILTER_ALARM_ADDRESSES = (0x2092, 0x2093)  # F146, F147

@@ -25,6 +25,10 @@ from .const import (
     AFC_MIN_FIRMWARE,
     CONFIGURATION_MODE_ADDR,
     CONFIGURATION_MODE_AFC_CHECK,
+    FILTER_ALARM_ADDRESSES,
+    FILTER_REGISTER_ADDR,
+    FILTER_REPLACED_EXHAUST,
+    FILTER_REPLACED_SUPPLY,
     DEFAULT_SCAN_INTERVAL,
     DIAGNOSTIC_REGISTERS,
     DOMAIN,
@@ -53,6 +57,7 @@ class AirPackCoordinator(DataUpdateCoordinator):
         self._scan_running = False
         self._last_configuration_mode: int | None = None
         self.afc_check: dict[str, Any] | None = None
+        self.filter_confirm: dict[str, Any] | None = None
         self._client = AirPackModbusClient(
             port=entry.data["port"],
             slave=entry.data.get("slave", 10),
@@ -118,6 +123,29 @@ class AirPackCoordinator(DataUpdateCoordinator):
         if mode is not None:
             self._last_configuration_mode = mode
         return data
+
+    async def async_confirm_filter_replacement(self) -> dict[str, Any]:
+        """Confirm replaced supply+exhaust filters (AirPack4: 0x1FFF = 17, 33)."""
+        scan = await self.async_scan_alarms() or {}
+        active = {int(a["address"], 16) for a in scan.get("active", [])}
+        if not active & set(FILTER_ALARM_ADDRESSES):
+            raise HomeAssistantError("No filter replacement alarm (F146/F147) is active")
+
+        def _confirm() -> dict[str, Any]:
+            with self._io_lock:
+                return self._client.confirm_filter_replacement(
+                    FILTER_REGISTER_ADDR, (FILTER_REPLACED_SUPPLY, FILTER_REPLACED_EXHAUST)
+                )
+
+        result = await self.hass.async_add_executor_job(_confirm)
+        result["time"] = dt_util.now().isoformat(timespec="seconds")
+        self.filter_confirm = result
+        _LOGGER.warning("AirPack: filter replacement confirmation -> %s", result)
+        await self.async_scan_alarms()
+        await self.async_request_refresh()
+        if result.get("result") != "ok":
+            raise HomeAssistantError(f"Filter register did not keep its value: {result}")
+        return result
 
     async def async_start_afc_check(self) -> dict[str, Any]:
         """Start the vendor AFC filter control procedure (0x000D = 65)."""

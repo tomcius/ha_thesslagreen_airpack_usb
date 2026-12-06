@@ -210,6 +210,37 @@ class TestAirPackModbusClient(unittest.TestCase):
         self.assertEqual(writes, [(0x000D, 65)])
         self.assertEqual(result, {"before": 0, "written": 65, "write_ok": True, "after": 65})
 
+    def _filter_register_client(self, on_write):
+        client = self.make_client()
+        state = {"v": 1}
+        writes = []
+
+        def write(address, value):
+            writes.append((address, value))
+            state["v"] = on_write(value)
+            return True
+
+        client.read_holding_registers = lambda address, count=1: [state["v"]]
+        client.write_register = write
+        return client, writes
+
+    def test_filter_confirmation_keeps_register(self):
+        """Commands act as triggers: register stays 1, nothing to restore."""
+        client, writes = self._filter_register_client(lambda value: 1)
+        result = client.confirm_filter_replacement(0x1FFF, (17, 33), settle_s=0)
+        self.assertEqual(writes, [(0x1FFF, 17), (0x1FFF, 33)])
+        self.assertEqual(result["result"], "ok")
+        self.assertIsNone(result["restored"])
+
+    def test_filter_confirmation_restores_changed_register(self):
+        """If the unit stores the command, the original filter type is written back."""
+        client, writes = self._filter_register_client(lambda value: value)
+        result = client.confirm_filter_replacement(0x1FFF, (17, 33), settle_s=0)
+        self.assertEqual(writes, [(0x1FFF, 17), (0x1FFF, 33), (0x1FFF, 1)])
+        self.assertEqual(result["result"], "ok")
+        self.assertTrue(result["restored"])
+        self.assertEqual(result["final"], 1)
+
     def test_schedule_settings_read_and_encode(self):
         client = self.make_client()
 
