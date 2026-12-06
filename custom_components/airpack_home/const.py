@@ -367,3 +367,10 @@ CONFIGURATION_MODE_MAP = {
     65: "Kontrola filtrów (AFC) + filtr kanałowy",
 }
 WEEKDAY_MAP = {0: "Poniedziałek", 1: "Wtorek", 2: "Środa", 3: "Czwartek", 4: "Piątek", 5: "Sobota", 6: "Niedziela"}
+
+# AFC filter control (automatic pressure check of the filters with the CF
+# sensors). Writing 65 to 0x000D starts it; the unit returns 0x000D to 0 when
+# done and clears F146/F147 by itself if the measured filters are fine.
+CONFIGURATION_MODE_ADDR = 0x000D
+CONFIGURATION_MODE_AFC_CHECK = 65
+AFC_MIN_FIRMWARE = (4, 75)

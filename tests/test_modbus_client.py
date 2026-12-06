@@ -194,6 +194,22 @@ class TestAirPackModbusClient(unittest.TestCase):
             client.acknowledge_alarm(0x2001)
         self.assertEqual(writes, [])
 
+    def test_start_configuration_mode_writes_and_reads_back(self):
+        client = self.make_client()
+        state = {"v": 0}
+        writes = []
+
+        def write(address, value):
+            writes.append((address, value))
+            state["v"] = value
+            return True
+
+        client.read_holding_registers = lambda address, count=1: [state["v"]]
+        client.write_register = write
+        result = client.start_configuration_mode(0x000D, 65)
+        self.assertEqual(writes, [(0x000D, 65)])
+        self.assertEqual(result, {"before": 0, "written": 65, "write_ok": True, "after": 65})
+
     def test_schedule_settings_read_and_encode(self):
         client = self.make_client()
 

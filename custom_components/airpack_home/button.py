@@ -20,6 +20,7 @@ async def async_setup_entry(
         AirPackSyncTimeButton(coordinator, entry),
         AirPackScanAlarmsButton(coordinator, entry),
         AirPackAcknowledgeAlarmsButton(coordinator, entry),
+        AirPackAfcCheckButton(coordinator, entry),
     ])
 
 
@@ -79,3 +80,25 @@ class AirPackAcknowledgeAlarmsButton(CoordinatorEntity, ButtonEntity):
 
     async def async_press(self) -> None:
         await self.coordinator.async_acknowledge_alarms()
+
+
+class AirPackAfcCheckButton(CoordinatorEntity, ButtonEntity):
+    """Start the AFC filter control procedure (CF pressure check of the filters).
+
+    Use after replacing the filters when F146/F147 stay active: the unit runs
+    its fans, measures the pressure drop on the new filters and clears the
+    filter alarms itself if they are fine. Requires firmware 4.75 or later and
+    refuses to start while another special procedure is running.
+    """
+
+    _attr_name = "Uruchom kontrolę filtrów (AFC)"
+    _attr_icon = "mdi:air-filter"
+    _attr_entity_category = EntityCategory.CONFIG
+
+    def __init__(self, coordinator: AirPackCoordinator, entry: ConfigEntry) -> None:
+        super().__init__(coordinator)
+        self._attr_unique_id = f"{entry.entry_id}_afc_check"
+        self._attr_device_info = {"identifiers": {(DOMAIN, entry.entry_id)}}
+
+    async def async_press(self) -> None:
+        await self.coordinator.async_start_afc_check()

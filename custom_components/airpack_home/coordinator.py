@@ -11,6 +11,7 @@ from datetime import datetime
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.event import async_track_time_change
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 from homeassistant.util import dt as dt_util
@@ -21,6 +22,9 @@ from .const import (
     ALARM_SCAN_MAX_SLOW_READS,
     ALARM_SCAN_RANGES,
     ALARM_SCAN_SLOW_READ_S,
+    AFC_MIN_FIRMWARE,
+    CONFIGURATION_MODE_ADDR,
+    CONFIGURATION_MODE_AFC_CHECK,
     DEFAULT_SCAN_INTERVAL,
     DIAGNOSTIC_REGISTERS,
     DOMAIN,
@@ -47,6 +51,8 @@ class AirPackCoordinator(DataUpdateCoordinator):
         self.alarm_ack: dict[str, Any] | None = None
         self._last_alarm_flags: tuple | None = None
         self._scan_running = False
+        self._last_configuration_mode: int | None = None
+        self.afc_check: dict[str, Any] | None = None
         self._client = AirPackModbusClient(
             port=entry.data["port"],
             slave=entry.data.get("slave", 10),
@@ -101,7 +107,46 @@ class AirPackCoordinator(DataUpdateCoordinator):
         if None not in flags and flags != self._last_alarm_flags:
             self._last_alarm_flags = flags
             self.hass.async_create_task(self.async_scan_alarms())
+
+        # A special procedure (e.g. AFC filter check) has just finished:
+        # rescan so cleared or newly raised alarms show up immediately.
+        mode = data.get("configuration_mode")
+        if mode == 0 and self._last_configuration_mode not in (None, 0):
+            if self.afc_check is not None:
+                self.afc_check["finished"] = dt_util.now().isoformat(timespec="seconds")
+            self.hass.async_create_task(self.async_scan_alarms())
+        if mode is not None:
+            self._last_configuration_mode = mode
         return data
+
+    async def async_start_afc_check(self) -> dict[str, Any]:
+        """Start the vendor AFC filter control procedure (0x000D = 65)."""
+        data = self.data or {}
+        firmware = str(data.get("firmware_version") or "")
+        parts = firmware.strip().lstrip("vV").split(".")
+        if len(parts) < 2 or not all(p.isdigit() for p in parts[:2]):
+            raise HomeAssistantError(f"AFC check needs a known firmware version (got {firmware!r})")
+        if tuple(map(int, parts[:2])) < AFC_MIN_FIRMWARE:
+            raise HomeAssistantError(f"AFC check needs firmware 4.75 or later (unit has {firmware})")
+        if data.get("configuration_mode") not in (0, None):
+            raise HomeAssistantError(
+                f"Unit is already running procedure {data.get('configuration_mode')}; wait until it ends"
+            )
+
+        def _start() -> dict[str, Any]:
+            with self._io_lock:
+                return self._client.start_configuration_mode(
+                    CONFIGURATION_MODE_ADDR, CONFIGURATION_MODE_AFC_CHECK
+                )
+
+        result = await self.hass.async_add_executor_job(_start)
+        result["started"] = dt_util.now().isoformat(timespec="seconds")
+        self.afc_check = result
+        _LOGGER.warning("AirPack: AFC filter check requested -> %s", result)
+        if not result["write_ok"]:
+            raise HomeAssistantError(f"Unit did not accept the AFC check command: {result}")
+        await self.async_request_refresh()
+        return result
 
     # ── alarm diagnostics ───────────────────────────────────────────────────
 

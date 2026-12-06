@@ -643,6 +643,18 @@ class AirPackModbusClient:
                 return {"result": "cleared", "before": before[0], "attempts": attempts}
         return {"result": "still_active", "before": before[0], "attempts": attempts}
 
+    def start_configuration_mode(self, address: int, value: int) -> dict[str, Any]:
+        """Write a special-procedure code to 0x000D and read it back."""
+        before = self.read_holding_registers(address, 1)
+        written = self.write_register(address, value)
+        after = self.read_holding_registers(address, 1)
+        return {
+            "before": before[0] if before else None,
+            "written": value,
+            "write_ok": written,
+            "after": after[0] if after else None,
+        }
+
     # ── filter ───────────────────────────────────────────────────────────────
 
     def get_filter_type(self) -> int | None:
